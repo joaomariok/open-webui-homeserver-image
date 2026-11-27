@@ -1,6 +1,7 @@
 #!/bin/sh
 # Backs up Open WebUI's data: a consistent copy of the SQLite database (safe
 # while Open WebUI is running, unlike a plain file copy) plus the uploads folder.
+# Also Hermes Agent's state.db and its config/memories/skills, when present.
 # Run as root (the data folder is owned by the container's root user):
 #   sudo sh scripts/backup.sh
 # Nightly at 03:30 (sudo crontab -e):
@@ -23,8 +24,18 @@ if [ -d "$DATA/uploads" ]; then
   tar -czf "$DEST/uploads-$STAMP.tar.gz" -C "$DATA" uploads
 fi
 
+# Hermes Agent, when present: its sessions database plus config, personality,
+# memories, skills and session files.
+HERMES=./data/hermes
+if [ -f "$HERMES/state.db" ]; then
+  sqlite3 "$HERMES/state.db" ".backup '$DEST/hermes-state-$STAMP.db'"
+  # shellcheck disable=SC2046
+  tar -czf "$DEST/hermes-$STAMP.tar.gz" -C "$HERMES" \
+    $(cd "$HERMES" && ls -d config.yaml SOUL.md memories skills sessions 2>/dev/null)
+fi
+
 # Keep only the newest $KEEP of each kind.
-for pattern in 'webui-*.db' 'uploads-*.tar.gz'; do
+for pattern in 'webui-*.db' 'uploads-*.tar.gz' 'hermes-state-*.db' 'hermes-*.tar.gz'; do
   # shellcheck disable=SC2012
   ls -1t "$DEST"/$pattern 2>/dev/null | tail -n +$((KEEP + 1)) | while read -r old; do rm -f -- "$old"; done
 done

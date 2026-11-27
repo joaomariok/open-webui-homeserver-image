@@ -1,7 +1,7 @@
 # Open WebUI on the home server
 
 Always-on Open WebUI for the Debian 13 laptop (`homeserver`), plus the Seedream
-image proxy from `RunpodImage` and SearXNG for web search. Reached only through Tailscale; the language
+image proxy from `RunpodImage`, SearXNG for web search and the Hermes Agent. Reached only through Tailscale; the language
 models run elsewhere.
 
 ```
@@ -11,7 +11,8 @@ models run elsewhere.
                                         │  open-webui (official image, chats in ./data)                       │
                                         │      │ private network                                              │
                                         │      ├──► seedream:8787 (image proxy) ──────────► BytePlus Seedream │
-                                        │      └──► searxng:8080 (web search) ────────────► search engines    │
+                                        │      ├──► searxng:8080 (web search) ────────────► search engines    │
+                                        │      └──► hermes:8642 (agent) ──────────► Venice / OpenAI / Claude  │
                                         └─────────────────────────────────────────────────────────────────────┘
                      open-webui ──► Venice API (daily chat)
                      open-webui ──► Runpod GPU Pod :8000 (only while you run it)
@@ -21,12 +22,13 @@ models run elsewhere.
 
 | File | What it is |
 |---|---|
-| `docker-compose.yml` | The three services and all their settings |
+| `docker-compose.yml` | The four services and all their settings |
 | `.env.example` | Template for `.env` (secrets and per-machine values) |
 | `seedream/` | The image proxy (`seedream_proxy.py`, same code as `RunpodImage` plus `SEEDREAM_HOST`), its `Dockerfile` and pinned `requirements.txt` |
 | `searxng/settings.yml` | SearXNG settings (turns on the JSON output Open WebUI needs) |
-| `tests/` | Proxy tests (no network needed) |
-| `scripts/backup.sh` | Consistent backup of the database and uploads |
+| `hermes/config.example.yaml` | Starting config for Hermes Agent (default model, Venice provider) |
+| `tests/` | Proxy and compose-file tests (no network needed) |
+| `scripts/backup.sh` | Consistent backup of the databases, uploads and Hermes state |
 
 ## Setup
 
@@ -51,11 +53,13 @@ cd ~/homeserver-ai
 cp .env.example .env && chmod 600 .env
 openssl rand -hex 32        # paste the output into WEBUI_SECRET_KEY
 openssl rand -hex 32        # paste this one into SEARXNG_SECRET
+openssl rand -hex 32        # and this one into HERMES_API_KEY
 nano .env
 ```
 
 Fill in `WEBUI_SECRET_KEY`, `SEARXNG_SECRET`, `SEARXNG_BASE_URL`, `WEBUI_URL`, `WEBUI_ADMIN_EMAIL`, `WEBUI_ADMIN_PASSWORD`,
-`OPENAI_API_BASE_URLS`, `OPENAI_API_KEYS` and `ARK_API_KEY`. `WEBUI_URL` is this machine's Tailscale name with `https://`:
+`OPENAI_API_BASE_URLS`, `OPENAI_API_KEYS`, `ARK_API_KEY`, `HERMES_API_KEY` and at least one of
+`VENICE_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` (see step 9). `WEBUI_URL` is this machine's Tailscale name with `https://`:
 `tailscale dns status` prints it ("Other devices in your tailnet can reach
 this device at …").
 
@@ -67,7 +71,7 @@ database wins: change them in **Admin Panel › Settings**, not in `.env`.
 
 ```bash
 docker compose up -d --build
-docker compose ps                      # all three "running"; open-webui becomes "healthy" after a while
+docker compose ps                      # all four "running"; open-webui becomes "healthy" after a while
 docker compose logs -f open-webui      # Ctrl+C to stop following
 ```
 
@@ -165,6 +169,9 @@ sudo apt install -y sqlite3
 sudo sh scripts/backup.sh          # writes ./backups/webui-<date>.db and uploads-<date>.tar.gz
 ```
 
+With Hermes, it also writes `hermes-state-<date>.db` and `hermes-<date>.tar.gz`
+(config, personality, memories, skills, sessions).
+
 Nightly at 03:30: `sudo crontab -e` and add
 
 ```
@@ -180,6 +187,66 @@ restored database logs everyone out.
 **Restore:** `docker compose stop open-webui`, copy the backup over
 `data/open-webui/webui.db` (and delete any `webui.db-wal` / `webui.db-shm`
 next to it), unpack the uploads, `docker compose start open-webui`.
+
+### 9. Hermes Agent
+
+[Hermes Agent](https://hermes-agent.nousresearch.com/docs/) is an agent with a
+shell, files, memory, skills and web tools, running in its own container. Open
+WebUI shows it as one model, `hermes-agent`; the language model behind it is
+Venice, OpenAI or Claude, chosen in its config.
+
+**The key is a shell.** Anyone with `HERMES_API_KEY` can run commands inside the
+`hermes` container (not on the host). Everyone in Open WebUI who can see the
+`hermes-agent` model shares one agent: the same memory, files and shell.
+
+1. Copy the starting config and choose the default model (edit the `model:`
+   block; the comments list the four options). If Hermes already started
+   once (step 3 starts it), this replaces the default config it wrote; `sudo`
+   is needed because the folder belongs to the container's user (UID 10000):
+
+```bash
+sudo mkdir -p data/hermes && sudo cp hermes/config.example.yaml data/hermes/config.yaml
+sudo nano data/hermes/config.yaml
+docker compose up -d hermes && docker compose restart hermes
+curl -s http://127.0.0.1:8642/health      # {"status": "ok", ...}
+curl -s -H "Authorization: Bearer <HERMES_API_KEY>" http://127.0.0.1:8642/v1/models   # lists hermes-agent
+```
+
+   To use your ChatGPT Plus/Pro plan instead of an API key, sign in once (it
+   prints a code to enter on any device; the login is kept in `data/hermes`),
+   then choose the `openai-codex` block in the config:
+
+```bash
+docker compose exec -u hermes hermes hermes auth add openai-codex
+```
+
+   Anyone with `HERMES_API_KEY` then spends your ChatGPT plan. A Claude Pro/Max
+   login is not an option: Anthropic's terms allow it only in its own apps, so
+   use an `ANTHROPIC_API_KEY` for Claude.
+
+   To change the model later: `sudo nano data/hermes/config.yaml` (or run the
+   interactive picker, `docker compose exec -u hermes hermes hermes model`),
+   then `docker compose restart hermes`.
+
+2. Connect Open WebUI. On a server that has already started once, the
+   connection list lives in the database: **Admin Panel › Settings ›
+   Connections › OpenAI API › +**, URL `http://hermes:8642/v1`, key =
+   `HERMES_API_KEY`. (On a fresh install you can instead add it to
+   `OPENAI_API_BASE_URLS` / `OPENAI_API_KEYS`; see `.env.example`.)
+
+3. In **Admin Panel › Settings › Models**, open `hermes-agent` and keep its
+   visibility **Private** (admins only) unless you want other users sharing it.
+
+4. To reach it from other devices on your tailnet (Hermes CLI, apps):
+
+```bash
+sudo tailscale serve --bg --https=8642 http://127.0.0.1:8642
+```
+
+   It is then at `WEBUI_URL` plus `:8642/v1`. It has its own port, not a path,
+   because clients expect `/v1` at the root. Like the other pages, it is reachable
+   only from your tailnet, never the internet (that would be `tailscale funnel`).
+   To remove it: `sudo tailscale serve --https=8642 off`.
 
 ## Optional: bring your chats from the Pod
 
@@ -230,10 +297,15 @@ docker compose up -d
 
 Proxy changes: edit `seedream/`, then `docker compose up -d --build seedream`.
 
+Hermes Agent: back up, set a newer `HERMES_TAG` in `.env` (see
+[its tags](https://hub.docker.com/r/nousresearch/hermes-agent/tags)), then
+`docker compose pull hermes && docker compose up -d hermes`. Hermes migrates its
+`config.yaml` on start and keeps a backup copy in `data/hermes/backups/`.
+
 SearXNG has no data to back up: set a newer `SEARXNG_TAG` in `.env`, then
 `docker compose pull searxng && docker compose up -d searxng`.
 
-## Tests (proxy)
+## Tests
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r tests/requirements.txt
@@ -258,3 +330,6 @@ python3 -m venv .venv && .venv/bin/pip install -r tests/requirements.txt
 | Web search returns few or no results | A search engine is blocking this IP: `docker compose logs searxng` names it. Disable that engine in `searxng/settings.yml` or try again later. |
 | Web search is very slow | Open WebUI fetches and embeds every result page. Set **Bypass Embedding and Retrieval** in Admin Panel › Settings › Web Search; this can send more text to the model, which costs more tokens on Venice. |
 | `backup.sh`: `unable to open database` | Run it with `sudo`. |
+| `required variable HERMES_API_KEY is missing` | Add it to `.env` (`openssl rand -hex 32`). |
+| `hermes-agent` answers "rejected your API key" | The provider key for the model in `data/hermes/config.yaml` is empty or wrong in `.env`. Then `docker compose up -d hermes`. |
+| `hermes-agent` missing in Open WebUI | Connection not added (step 9.2), or the key differs from `HERMES_API_KEY`. `docker compose logs hermes`. |

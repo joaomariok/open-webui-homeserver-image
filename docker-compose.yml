@@ -5,6 +5,8 @@
 #   open-webui --(private Compose network)--> searxng:8080 --> public search engines
 #   Phone / PC --(Tailscale HTTPS, /searxng)--> tailscale serve --> 127.0.0.1:8888 --> searxng:8080
 #   open-webui --> Venice API, Runpod GPU Pod (OpenAI-compatible connections)
+#   open-webui --(private Compose network)--> hermes:8642 --> Venice / OpenAI / Anthropic
+#   Phone / PC --(Tailscale HTTPS, :8642)--> tailscale serve --> 127.0.0.1:8642 --> hermes:8642
 #
 # Secrets and per-machine values live in .env (copy .env.example). See README.md.
 #
@@ -73,6 +75,7 @@ services:
     depends_on:
       - seedream
       - searxng
+      - hermes
 
   seedream:
     build: ./seedream
@@ -120,3 +123,38 @@ services:
       SEARXNG_SECRET: ${SEARXNG_SECRET:?set SEARXNG_SECRET in .env (openssl rand -hex 32)}
       # Makes SearXNG generate its links and CSS paths under /searxng/.
       SEARXNG_BASE_URL: ${SEARXNG_BASE_URL:?set SEARXNG_BASE_URL in .env}
+
+  hermes:
+    # Nous Research Hermes Agent. Open WebUI sees it as one model ("hermes-agent").
+    # Pin a release; tags are at https://hub.docker.com/r/nousresearch/hermes-agent/tags
+    image: docker.io/nousresearch/hermes-agent:${HERMES_TAG:-v0.22.7}
+    container_name: hermes
+    restart: unless-stopped
+    command: gateway run
+    # Only this machine can connect; `tailscale serve` publishes it on port 8642
+    # of your tailnet. Open WebUI uses hermes:8642 directly.
+    # The API key gives a shell inside this container: never expose it further.
+    ports:
+      - "127.0.0.1:${HERMES_HOST_PORT:-8642}:8642"
+    volumes:
+      # config.yaml, memories, skills, sessions (state.db). The image hands the
+      # folder to its own user (UID 10000) on start.
+      - ./data/hermes:/opt/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8642/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+    mem_limit: ${HERMES_MEM_LIMIT:-2g}
+    # Chromium (browser tool) needs more than Docker's 64 MB default.
+    shm_size: 1g
+    environment:
+      API_SERVER_ENABLED: "true"
+      API_SERVER_HOST: 0.0.0.0
+      API_SERVER_PORT: "8642"
+      API_SERVER_KEY: ${HERMES_API_KEY:?set HERMES_API_KEY in .env (openssl rand -hex 32)}
+      # Model providers; config.yaml picks the default. Empty = not used.
+      VENICE_API_KEY: ${VENICE_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}

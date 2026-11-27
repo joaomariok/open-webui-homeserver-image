@@ -1,0 +1,27 @@
+# Starting config for Hermes Agent. Copy it before the first start:
+#   sudo mkdir -p data/hermes && sudo cp hermes/config.example.yaml data/hermes/config.yaml
+# After that, data/hermes/config.yaml is the live file (Hermes may add keys to it).
+# Keys come from .env (VENICE_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY).
+# Full reference: /opt/hermes/cli-config.yaml.example inside the container.
+
+# Default model for every chat. Pick ONE block (or run
+# `docker compose exec hermes hermes model`), then `docker compose restart hermes`.
+model:
+  # Venice (OpenAI-compatible, uses the "venice" entry below):
+  provider: "custom:venice"
+  default: "<venice-model-id>"   # an id from https://api.venice.ai/api/v1/models with tool calling
+  # OpenAI API:
+  # provider: "openai-api"
+  # default: "<openai-model-id>"
+  # ChatGPT Plus/Pro plan (Codex allowance, no API key). Sign in first with
+  # `docker compose exec -u hermes hermes hermes auth add openai-codex`:
+  # provider: "openai-codex"
+  # default: "<codex-model-id>"
+  # Anthropic (Claude) API:
+  # provider: "anthropic"
+  # default: "<claude-model-id>"
+
+providers:
+  venice:
+    base_url: "https://api.venice.ai/api/v1"
+    key_env: "VENICE_API_KEY"
