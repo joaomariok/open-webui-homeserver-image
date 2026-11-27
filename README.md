@@ -183,8 +183,10 @@ next to it), unpack the uploads, `docker compose start open-webui`.
 
 ## Optional: bring your chats from the Pod
 
-Do this **before step 3** (or delete `./data` first). Both sides must run the
-same Open WebUI version (the Pod was built with 0.12.5).
+Do this **before step 3** (or delete `./data` first). The Pod was built with
+Open WebUI 0.12.5; on its first start here, the newer version converts the
+database to its own format, which can't be undone, so keep `owui-export.tgz`
+as your backup.
 
 1. In the Pod's terminal (Runpod › Connect), make a consistent copy of the
    database (a plain copy of a running SQLite file can miss recent writes),
@@ -212,7 +214,7 @@ tar -xzf owui-export.tgz -C ~/homeserver-ai/data/open-webui
    then fix the settings that came from the Pod, because the database wins
    over `.env`:
    - **Connections:** Venice, and the Pod's proxy URL instead of `http://127.0.0.1:8000/v1`.
-   - **Images:** both API Base URLs → `http://seedream:8787/v1`.
+   - **Images:** the image connection(s) made from the Pod's settings → URL `http://seedream:8787/v1`.
    - **General:** WebUI URL → your `WEBUI_URL`.
 
 ## Updating Open WebUI

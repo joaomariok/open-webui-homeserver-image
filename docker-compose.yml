@@ -16,7 +16,7 @@ name: homeserver-ai
 
 services:
   open-webui:
-    image: ghcr.io/open-webui/open-webui:${OPEN_WEBUI_TAG:-v0.12.5}
+    image: ghcr.io/open-webui/open-webui:${OPEN_WEBUI_TAG:-v0.13.5}
     container_name: open-webui
     restart: unless-stopped
     # Only this machine can connect; `tailscale serve` publishes it as HTTPS
@@ -52,6 +52,8 @@ services:
       DATABASE_POOL_SIZE: "8"
       # Images through the Seedream proxy. "default" = use the proxy's own
       # ARK_API_KEY / SEEDREAM_MODEL; an empty IMAGE_SIZE = the proxy's 1K default.
+      # Since Open WebUI 0.13.4 these only create the first image connection
+      # (Admin Panel > Settings > Images); they are not read after that.
       ENABLE_IMAGE_GENERATION: "true"
       IMAGE_GENERATION_ENGINE: openai
       IMAGES_OPENAI_API_BASE_URL: http://seedream:8787/v1
