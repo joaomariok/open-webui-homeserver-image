@@ -7,6 +7,7 @@
 #   Phone / PC --(Tailscale HTTPS, /searxng)--> tailscale serve --> 127.0.0.1:8888 --> searxng:8080
 #   open-webui --(private Compose network, MCP)--> sharp-search:8080/mcp --> search engines, web pages
 #   Claude Code etc. --(Tailscale HTTPS, /sharp-search/mcp)--> tailscale serve --> 127.0.0.1:8890 --> sharp-search:8080
+#   claude.ai --(HTTPS)--> search.joaomariok.link: Cloudflare Access (sign-in) --> tunnel --> cloudflared --(tunnel network)--> sharp-search:8080/mcp
 #   open-webui --> Venice API, Runpod GPU Pod (OpenAI-compatible connections)
 #
 # Secrets and per-machine values live in .env (copy .env.example). See README.md.
@@ -149,6 +150,11 @@ services:
     security_opt:
       - no-new-privileges:true
     mem_limit: ${SHARP_SEARCH_MEM_LIMIT:-512m}
+    # default: Open WebUI and the tailnet port. tunnel: cloudflared, for claude.ai.
+    # Listing networks drops the implicit default, so it must stay in this list.
+    networks:
+      - default
+      - tunnel
     # /mcp only answers POST, so the check sends an MCP "ping".
     healthcheck:
       test:
@@ -160,3 +166,34 @@ services:
       timeout: 5s
       start_period: 20s
       retries: 3
+
+  cloudflared:
+    # Cloudflare Tunnel for the claude.ai connector: makes outbound connections only
+    # and forwards https://search.joaomariok.link to sharp-search:8080. Cloudflare
+    # Access (Managed OAuth, owner-only policy) signs requests in before they get
+    # here; the route and the Access app live in the Cloudflare dashboard. See
+    # README.md. Kill switch: docker compose stop cloudflared
+    # Tags: https://github.com/cloudflare/cloudflared/releases (never "latest").
+    image: cloudflare/cloudflared:${CLOUDFLARED_TAG:-2026.12.0}
+    container_name: cloudflared
+    restart: unless-stopped
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      # Secret: whoever holds it can run this tunnel and receive its traffic.
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:?set TUNNEL_TOKEN in .env (Cloudflare dashboard > Networks > Tunnels)}
+    # No "ports:" on purpose; it only dials out (including UDP 7844 for QUIC).
+    # Only on the tunnel network, so the only container it can reach is
+    # sharp-search. The image has no shell, so there is no healthcheck.
+    networks:
+      - tunnel
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${CLOUDFLARED_MEM_LIMIT:-256m}
+
+networks:
+  # Shared only by cloudflared and sharp-search. Not "internal": cloudflared
+  # needs outbound internet to reach Cloudflare.
+  tunnel: {}

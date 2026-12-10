@@ -2,8 +2,9 @@
 
 Always-on Open WebUI for the Debian 13 laptop (`homeserver`), plus the Seedream
 image proxy from `RunpodImage`, SearXNG for web search and the sharp-search MCP
-server (search and page-fetch tools for Open WebUI, Claude Code and other MCP clients). Reached only through Tailscale; the language
-models run elsewhere.
+server (search and page-fetch tools for Open WebUI, Claude Code and other MCP clients). Reached through Tailscale; only
+sharp-search is also published, behind a Cloudflare Access sign-in, for
+claude.ai. The language models run elsewhere.
 
 ```
  Phone / PC ──(Tailscale, HTTPS)──► homeserver: tailscale serve ──► 127.0.0.1:3000
@@ -23,7 +24,7 @@ models run elsewhere.
 
 | File | What it is |
 |---|---|
-| `docker-compose.yml` | The four services and all their settings |
+| `docker-compose.yml` | The five services (four plus the `cloudflared` tunnel) and all their settings |
 | `.env.example` | Template for `.env` (secrets and per-machine values) |
 | `seedream/` | The image proxy (`seedream_proxy.py`, same code as `RunpodImage` plus `SEEDREAM_HOST`), its `Dockerfile` and pinned `requirements.txt` |
 | `searxng/settings.yml` | SearXNG settings (turns on the JSON output Open WebUI needs) |
@@ -195,13 +196,10 @@ Other MCP clients that run on your own devices (Claude Desktop, Cursor, VS
 Code, Codex) take the same URL as a Streamable HTTP server. To remove it from
 the tailnet: `sudo tailscale serve --set-path=/sharp-search off`.
 
-**claude.ai can't use it.** claude.ai connects to custom connectors from
-Anthropic's servers, which are not on your tailnet. Making it reachable would
-mean Tailscale Funnel (public internet), and sharp-search has no login.
-
-**sharp-search has no login.** Every device allowed to reach this machine's
-port 443 can use it, including other accounts on your tailnet. Its searches
-and page fetches come from your home IP.
+**sharp-search has no login.** On the tailnet, every device allowed to reach
+this machine's port 443 can use it, including other accounts on your tailnet.
+The claude.ai address below is protected by Cloudflare Access instead. Its
+searches and page fetches come from your home IP.
 
 Check it from inside Open WebUI's container, and from a PC on the tailnet:
 
@@ -211,6 +209,92 @@ curl -s -X POST -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,
 ```
 
 Both print a JSON list with the `search` and `fetch` tools.
+
+#### claude.ai (Cloudflare Tunnel)
+
+claude.ai calls custom connectors from Anthropic's servers, not from your
+tailnet, so this publishes sharp-search at `https://search.joaomariok.link/mcp`
+with a Google sign-in in front of it:
+
+```
+claude.ai ──► search.joaomariok.link: Cloudflare Access (Managed OAuth, owner only)
+          ──► tunnel ──► cloudflared ──(tunnel network)──► sharp-search:8080/mcp
+```
+
+The `cloudflared` container only makes outbound connections (no ports) and is
+on the `tunnel` network only, so sharp-search is the one container it can
+reach. Do the steps **in this order**: the Access app comes first, so the
+hostname is never public, not even for a minute.
+
+1. **Access app.** In Cloudflare Zero Trust: **Access › Applications › Add an
+   application › Self-hosted**.
+   - Domain `search.joaomariok.link`, no path (the whole hostname).
+   - Policy: **Allow**, Include › Emails › your Google address. Identity
+     provider: Google only.
+   - Turn on **Managed OAuth**. Under dynamic client registration, turn off
+     **Allow localhost clients** and **Allow loopback clients**, and allow only
+     claude.ai's redirect URI (copy it from the hub's `/mcp` app).
+   - Keep the access token lifetime short (default 15 minutes). Access checks
+     the policy again at each refresh, so removing your email locks claude.ai
+     out within that time.
+   - Copy the application's **AUD tag** (needed in step 4).
+
+   This is another copy of the owner policy, with the hub's apex app and its
+   `/mcp` app. A change to who may sign in has to be made on all three.
+2. **Tunnel.** **Networks › Tunnels › Create a tunnel › Cloudflared**. Copy its
+   token into `.env` on the server as `TUNNEL_TOKEN=...` (`chmod 600 .env`), then:
+
+   ```bash
+   docker compose up -d
+   docker compose logs cloudflared     # "Registered tunnel connection"
+   ```
+3. **One published route.** In the tunnel's **Routes**: hostname
+   `search.joaomariok.link`, service **HTTP** `sharp-search:8080`. Under
+   **Additional application settings › HTTP**, turn on **Disable Chunked
+   Encoding**: sharp-search rejects requests that have no `Content-Length`.
+   Add no private network (CIDR) routes and no other hostnames; anything that
+   matches no route gets a 404.
+4. **Access check in cloudflared (recommended).** cloudflared can also refuse
+   any request without a valid Access token, as a second lock in case the Access
+   app is deleted or loosened. Cloudflare's docs list this setting (`access`:
+   `required`, `teamName`, `audTag`) but the dashboard's route settings only
+   show HTTP, TLS and Connection, so set it with the API. Use an API token with
+   only **Cloudflare Tunnel: Edit**, and delete the token afterwards. The PUT
+   replaces the whole tunnel configuration, so the commands read it first:
+
+   ```bash
+   read -rs CF_API_TOKEN && export CF_API_TOKEN   # paste the API token; it stays out of history
+   ACCOUNT=<account id>; TUNNEL=<tunnel id>; TEAM=<team name>; AUD=<AUD tag>
+   API=https://api.cloudflare.com/client/v4/accounts/$ACCOUNT/cfd_tunnel/$TUNNEL/configurations
+   curl -s -H "Authorization: Bearer $CF_API_TOKEN" "$API" | jq '.result.config' > tunnel.json
+   jq --arg team "$TEAM" --arg aud "$AUD" \
+     '(.ingress[] | select(.hostname == "search.joaomariok.link") | .originRequest.access) = {required: true, teamName: $team, audTag: [$aud]} | {config: .}' \
+     tunnel.json > put.json
+   curl -s -X PUT -H "Authorization: Bearer $CF_API_TOKEN" -H 'content-type: application/json' --data @put.json "$API" | jq .success
+   rm tunnel.json put.json; unset CF_API_TOKEN
+   ```
+
+   Not checked: whether a later edit of the route in the dashboard keeps this
+   setting. After any dashboard edit, run the first `curl` again and look for
+   `access` in the output.
+5. **Check that it is locked.** From a device that is not signed in:
+
+   ```bash
+   curl -i -X POST https://search.joaomariok.link/mcp
+   ```
+
+   It must answer **401** from Access. If it prints a JSON-RPC reply instead,
+   anyone can use it: run `docker compose stop cloudflared` and fix step 1.
+6. **claude.ai.** **Customize › Connectors › Add custom connector**, URL
+   `https://search.joaomariok.link/mcp`, and sign in with Google. Set both
+   `search` and `fetch` to **Needs approval**: a web page can tell Claude to
+   put private data into a search query or a URL, and approving each call is
+   what stops it.
+
+**Kill switch:** `docker compose stop cloudflared`. The next
+`docker compose up -d` starts it again; to turn it off for good, delete the
+route or the tunnel in the dashboard. If the tunnel token leaks, refresh it in
+the tunnel's settings, update `.env` and run `docker compose up -d cloudflared`.
 
 ### 9. Backups
 
@@ -321,5 +405,10 @@ python3 -m venv .venv && .venv/bin/pip install -r tests/requirements.txt
 | Web search is very slow | Open WebUI fetches and embeds every result page. Set **Bypass Embedding and Retrieval** in Admin Panel › Settings › Web Search; this can send more text to the model, which costs more tokens on Venice. |
 | sharp-search answers 404 | The path must end in `/mcp`: `http://sharp-search:8080/mcp`, or `WEBUI_URL` plus `/sharp-search/mcp`. |
 | sharp-search answers 403 | It rejects requests whose `Origin` header is not localhost (a browser-based client). Use a client that runs outside the browser, such as Claude Code. |
+| sharp-search answers 403 through `search.joaomariok.link` | claude.ai sent an `Origin` header. In Cloudflare, add a request-header transform rule for that hostname that removes `Origin`. |
+| sharp-search answers 400 through `search.joaomariok.link` | **Disable Chunked Encoding** is off on the route (step 3 of the claude.ai section): sharp-search needs `Content-Length`. |
+| `dns_error` or 502 from the tunnel | cloudflared can't reach sharp-search: both must be on the `tunnel` network (`docker network inspect homeserver-ai_tunnel`), and the route must say `sharp-search:8080`. |
+| claude.ai can't sign in to the connector | Check the Access app: your email in the policy, Managed OAuth on, and claude.ai's redirect URI in the allowed list. |
+| `required variable TUNNEL_TOKEN is missing` | Add the tunnel token to `.env` (claude.ai section, step 2). |
 | sharp-search tools never run in Open WebUI | Set the model's **Function Calling** to **Native**, and turn the tools on in the chat. |
 | `backup.sh`: `unable to open database` | Run it with `sudo`. |
