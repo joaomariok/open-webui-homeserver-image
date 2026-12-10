@@ -3,8 +3,9 @@
 # while Open WebUI is running, unlike a plain file copy) plus the uploads folder.
 # Run as root (the data folder is owned by the container's root user):
 #   sudo sh scripts/backup.sh
-# Nightly at 03:30 (sudo crontab -e):
-#   30 3 * * * sh /home/joaom/homeserver-ai/scripts/backup.sh >> /var/log/openwebui-backup.log 2>&1
+# Works from any folder: it finds the project from its own location.
+# Nightly at 03:30, run from the project folder ($PWD fills in its path):
+#   (sudo crontab -l 2>/dev/null; echo "30 3 * * * sh $PWD/scripts/backup.sh >> /var/log/openwebui-backup.log 2>&1") | sudo crontab -
 # Needs: sudo apt install sqlite3
 set -eu
 

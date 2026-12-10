@@ -36,20 +36,22 @@ Already done on `homeserver`: Debian 13, Docker with the Compose plugin, Tailsca
 
 ### 1. Copy this folder to the server
 
-From PowerShell on the PC:
+Any folder works; nothing depends on its path. From PowerShell on the PC, for
+example:
 
 ```powershell
 scp -r D:\Development\AI\HomeserverImage joaom@homeserver:~/homeserver-ai
 ```
 
-(Or push it to a private Git repository and `git clone` it on the server.)
+(Or `git clone` the repository on the server.) Run every command below from
+that folder.
 
 ### 2. Create `.env`
 
 On the server (`ssh joaom@homeserver`):
 
 ```bash
-cd ~/homeserver-ai
+cd <project-folder>        # the folder from step 1
 cp .env.example .env && chmod 600 .env
 openssl rand -hex 32        # paste the output into WEBUI_SECRET_KEY
 openssl rand -hex 32        # paste this one into SEARXNG_SECRET
@@ -217,15 +219,19 @@ sudo apt install -y sqlite3
 sudo sh scripts/backup.sh          # writes ./backups/webui-<date>.db and uploads-<date>.tar.gz
 ```
 
-Nightly at 03:30: `sudo crontab -e` and add
+Nightly at 03:30, added to root's crontab (run from the project folder; `$PWD`
+fills in its path):
 
+```bash
+(sudo crontab -l 2>/dev/null; echo "30 3 * * * sh $PWD/scripts/backup.sh >> /var/log/openwebui-backup.log 2>&1") | sudo crontab -
+sudo crontab -l                    # check the line
 ```
-30 3 * * * sh /home/joaom/homeserver-ai/scripts/backup.sh >> /var/log/openwebui-backup.log 2>&1
-```
+
+If you move the folder, edit the line with `sudo crontab -e`.
 
 Keeps the newest 14 of each (`BACKUP_KEEP`). The backups still sit on the same
 disk: copy `backups/` to another device now and then, for example from
-PowerShell with `scp -r joaom@homeserver:~/homeserver-ai/backups D:\Backups\homeserver-ai`.
+PowerShell with `scp -r joaom@homeserver:<project-folder>/backups D:\Backups\homeserver-ai`.
 Also keep a copy of `.env` somewhere safe: without `WEBUI_SECRET_KEY`, a
 restored database logs everyone out.
 
@@ -254,12 +260,12 @@ runpodctl send /workspace/owui-export.tgz        # prints a one-time code
 
 Runpod says `runpodctl` is pre-installed on all Pods; check with `which runpodctl`.
 
-2. On the server, receive it with `runpodctl receive <code>` ([install
-   runpodctl](https://docs.runpod.io/runpodctl/overview)), then:
+2. On the server, in the project folder, receive it with `runpodctl receive <code>`
+   ([install runpodctl](https://docs.runpod.io/runpodctl/overview)), then:
 
 ```bash
-mkdir -p ~/homeserver-ai/data/open-webui
-tar -xzf owui-export.tgz -C ~/homeserver-ai/data/open-webui
+mkdir -p data/open-webui
+tar -xzf owui-export.tgz -C data/open-webui
 ```
 
 3. Start (step 3), log in with your **Pod account** (a new session is normal),
@@ -300,7 +306,7 @@ python3 -m venv .venv && .venv/bin/pip install -r tests/requirements.txt
 
 | Symptom | Cause / fix |
 |---|---|
-| `required variable WEBUI_SECRET_KEY is missing` (or `OPENAI_API_…`) | `.env` is missing that value, or you're not in `~/homeserver-ai`. |
+| `required variable WEBUI_SECRET_KEY is missing` (or `OPENAI_API_…`) | `.env` is missing that value, or you're not in the project folder. |
 | A value with `$` gets mangled | Compose expands `$` in `.env`. Write `$$` for a literal `$`. |
 | `open-webui` restarts in a loop | `docker compose logs open-webui`. "Killed" or exit code 137 means out of memory: raise `OWUI_MEM_LIMIT`. |
 | Site loads but chats never answer / "connection lost" | WebSockets blocked, or `WEBUI_URL` doesn't match the address you use. Open it exactly as `WEBUI_URL`. Tailscale's docs don't mention WebSockets; if it's the cause, set `ENABLE_WEBSOCKET_SUPPORT=false` in the compose file as a test. |
