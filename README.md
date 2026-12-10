@@ -1,7 +1,8 @@
 # Open WebUI on the home server
 
 Always-on Open WebUI for the Debian 13 laptop (`homeserver`), plus the Seedream
-image proxy from `RunpodImage` and SearXNG for web search. Reached only through Tailscale; the language
+image proxy from `RunpodImage`, SearXNG for web search and the sharp-search MCP
+server (search and page-fetch tools for Open WebUI, Claude Code and other MCP clients). Reached only through Tailscale; the language
 models run elsewhere.
 
 ```
@@ -11,7 +12,8 @@ models run elsewhere.
                                         │  open-webui (official image, chats in ./data)                       │
                                         │      │ private network                                              │
                                         │      ├──► seedream:8787 (image proxy) ──────────► BytePlus Seedream │
-                                        │      └──► searxng:8080 (web search) ────────────► search engines    │
+                                        │      ├──► searxng:8080 (web search) ────────────► search engines    │
+                                        │      └──► sharp-search:8080/mcp (MCP tools) ────► search engines, web│
                                         └─────────────────────────────────────────────────────────────────────┘
                      open-webui ──► Venice API (daily chat)
                      open-webui ──► Runpod GPU Pod :8000 (only while you run it)
@@ -21,11 +23,11 @@ models run elsewhere.
 
 | File | What it is |
 |---|---|
-| `docker-compose.yml` | The three services and all their settings |
+| `docker-compose.yml` | The four services and all their settings |
 | `.env.example` | Template for `.env` (secrets and per-machine values) |
 | `seedream/` | The image proxy (`seedream_proxy.py`, same code as `RunpodImage` plus `SEEDREAM_HOST`), its `Dockerfile` and pinned `requirements.txt` |
 | `searxng/settings.yml` | SearXNG settings (turns on the JSON output Open WebUI needs) |
-| `tests/` | Proxy tests (no network needed) |
+| `tests/` | Proxy and Compose file tests (no network needed) |
 | `scripts/backup.sh` | Consistent backup of the database and uploads |
 
 ## Setup
@@ -67,7 +69,7 @@ database wins: change them in **Admin Panel › Settings**, not in `.env`.
 
 ```bash
 docker compose up -d --build
-docker compose ps                      # all three "running"; open-webui becomes "healthy" after a while
+docker compose ps                      # all four "running"; open-webui becomes "healthy" after a while
 docker compose logs -f open-webui      # Ctrl+C to stop following
 ```
 
@@ -158,7 +160,57 @@ can use it, including other accounts on your tailnet. Don't use `/search` as the
 path: it collides with SearXNG's own results page, and searches land on the home
 page.
 
-### 8. Backups
+### 8. Search and fetch tools (sharp-search)
+
+[sharp-search](https://github.com/Belluxx/sharp-search) is an MCP server with two
+tools: `search` (its own SearXNG inside the container, separate from the one
+above) and `fetch` (reads a web page as Markdown, including many pages behind
+bot checks). `fetch` only connects to public IP addresses, so it can't reach
+the other containers or your LAN.
+
+**Open WebUI.** In **Admin Settings › Integrations › External Tool Servers**,
+choose **Add Connection**: type **MCP**, URL `http://sharp-search:8080/mcp`,
+no authentication. Then, per model (**Admin Panel › Settings › Models**, or
+the chat's **Controls**), set **Function Calling** to **Native**, and turn the
+tools on in a chat.
+
+**Your tailnet.** Publish it next to Open WebUI:
+
+```bash
+docker compose up -d sharp-search
+sudo tailscale serve --bg --set-path=/sharp-search 8890
+```
+
+The MCP address is `WEBUI_URL` plus `/sharp-search/mcp`. In Claude Code on a
+device on your tailnet:
+
+```bash
+claude mcp add -s user --transport http sharp-search https://homeserver.<your-tailnet>.ts.net/sharp-search/mcp
+claude mcp list                        # sharp-search: ... ✓ Connected
+```
+
+Other MCP clients that run on your own devices (Claude Desktop, Cursor, VS
+Code, Codex) take the same URL as a Streamable HTTP server. To remove it from
+the tailnet: `sudo tailscale serve --set-path=/sharp-search off`.
+
+**claude.ai can't use it.** claude.ai connects to custom connectors from
+Anthropic's servers, which are not on your tailnet. Making it reachable would
+mean Tailscale Funnel (public internet), and sharp-search has no login.
+
+**sharp-search has no login.** Every device allowed to reach this machine's
+port 443 can use it, including other accounts on your tailnet. Its searches
+and page fetches come from your home IP.
+
+Check it from inside Open WebUI's container, and from a PC on the tailnet:
+
+```bash
+docker compose exec open-webui curl -s -X POST -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' http://sharp-search:8080/mcp
+curl -s -X POST -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' https://homeserver.<your-tailnet>.ts.net/sharp-search/mcp
+```
+
+Both print a JSON list with the `search` and `fetch` tools.
+
+### 9. Backups
 
 ```bash
 sudo apt install -y sqlite3
@@ -233,7 +285,11 @@ Proxy changes: edit `seedream/`, then `docker compose up -d --build seedream`.
 SearXNG has no data to back up: set a newer `SEARXNG_TAG` in `.env`, then
 `docker compose pull searxng && docker compose up -d searxng`.
 
-## Tests (proxy)
+sharp-search has no data either: set a newer `SHARP_SEARCH_TAG` in `.env`
+(the release tag without the "v"), then
+`docker compose pull sharp-search && docker compose up -d sharp-search`.
+
+## Tests (proxy and Compose file)
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r tests/requirements.txt
@@ -257,4 +313,7 @@ python3 -m venv .venv && .venv/bin/pip install -r tests/requirements.txt
 | Web search fails with a 403 | `search.formats` in `searxng/settings.yml` is missing `json`. After fixing it: `docker compose restart searxng`. |
 | Web search returns few or no results | A search engine is blocking this IP: `docker compose logs searxng` names it. Disable that engine in `searxng/settings.yml` or try again later. |
 | Web search is very slow | Open WebUI fetches and embeds every result page. Set **Bypass Embedding and Retrieval** in Admin Panel › Settings › Web Search; this can send more text to the model, which costs more tokens on Venice. |
+| sharp-search answers 404 | The path must end in `/mcp`: `http://sharp-search:8080/mcp`, or `WEBUI_URL` plus `/sharp-search/mcp`. |
+| sharp-search answers 403 | It rejects requests whose `Origin` header is not localhost (a browser-based client). Use a client that runs outside the browser, such as Claude Code. |
+| sharp-search tools never run in Open WebUI | Set the model's **Function Calling** to **Native**, and turn the tools on in the chat. |
 | `backup.sh`: `unable to open database` | Run it with `sudo`. |

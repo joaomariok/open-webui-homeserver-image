@@ -1,9 +1,12 @@
-# Open WebUI + Seedream image proxy + SearXNG web search for the home server ("homeserver").
+# Open WebUI + Seedream image proxy + SearXNG web search + sharp-search MCP tools
+# for the home server ("homeserver").
 #
 #   Phone / PC --(Tailscale HTTPS)--> tailscale serve --> 127.0.0.1:3000 --> open-webui:8080
 #   open-webui --(private Compose network)--> seedream:8787 --> BytePlus Seedream
 #   open-webui --(private Compose network)--> searxng:8080 --> public search engines
 #   Phone / PC --(Tailscale HTTPS, /searxng)--> tailscale serve --> 127.0.0.1:8888 --> searxng:8080
+#   open-webui --(private Compose network, MCP)--> sharp-search:8080/mcp --> search engines, web pages
+#   Claude Code etc. --(Tailscale HTTPS, /sharp-search/mcp)--> tailscale serve --> 127.0.0.1:8890 --> sharp-search:8080
 #   open-webui --> Venice API, Runpod GPU Pod (OpenAI-compatible connections)
 #
 # Secrets and per-machine values live in .env (copy .env.example). See README.md.
@@ -70,9 +73,12 @@ services:
       ENABLE_WEB_SEARCH: "true"
       WEB_SEARCH_ENGINE: searxng
       SEARXNG_QUERY_URL: http://searxng:8080/search
+    # sharp-search's tools are added in Admin Settings > Integrations > External Tool Servers
+    # (URL http://sharp-search:8080/mcp); see README.md.
     depends_on:
       - seedream
       - searxng
+      - sharp-search
 
   seedream:
     build: ./seedream
@@ -120,3 +126,37 @@ services:
       SEARXNG_SECRET: ${SEARXNG_SECRET:?set SEARXNG_SECRET in .env (openssl rand -hex 32)}
       # Makes SearXNG generate its links and CSS paths under /searxng/.
       SEARXNG_BASE_URL: ${SEARXNG_BASE_URL:?set SEARXNG_BASE_URL in .env}
+
+  sharp-search:
+    # MCP server with "search" (its own SearXNG inside the container) and
+    # "fetch" (web pages as Markdown, passes bot checks). It has no login.
+    # Tags: https://github.com/Belluxx/sharp-search/tags (image tags drop the "v").
+    image: ghcr.io/belluxx/sharp-search-mcp:${SHARP_SEARCH_TAG:-1.2.1}
+    container_name: sharp-search
+    restart: unless-stopped
+    # Streamable HTTP at :8080/mcp instead of stdio.
+    command: ["--http"]
+    # Only this machine can connect; `tailscale serve` publishes it as
+    # /sharp-search on your tailnet. Open WebUI uses sharp-search:8080 directly.
+    ports:
+      - "127.0.0.1:${SHARP_SEARCH_HOST_PORT:-8890}:8080"
+    # Hardening from the project's README.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${SHARP_SEARCH_MEM_LIMIT:-512m}
+    # /mcp only answers POST, so the check sends an MCP "ping".
+    healthcheck:
+      test:
+        - CMD
+        - /usr/local/searxng/.venv/bin/python
+        - -c
+        - "import urllib.request as u; u.urlopen(u.Request('http://127.0.0.1:8080/mcp', b'{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}', {'content-type': 'application/json'}), timeout=4)"
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
