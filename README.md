@@ -237,7 +237,7 @@ hostname is never public, not even for a minute.
    - Keep the access token lifetime short (default 15 minutes). Access checks
      the policy again at each refresh, so removing your email locks claude.ai
      out within that time.
-   - Copy the application's **AUD tag** (needed in step 4).
+   - Copy the application's **AUD tag** (only needed for the optional step 4).
 
    This is another copy of the owner policy, with the hub's apex app and its
    `/mcp` app. A change to who may sign in has to be made on all three.
@@ -248,53 +248,112 @@ hostname is never public, not even for a minute.
    docker compose up -d
    docker compose logs cloudflared     # "Registered tunnel connection"
    ```
-3. **One published route.** In the tunnel's **Routes**: hostname
-   `search.joaomariok.link`, service **HTTP** `sharp-search:8080`. Under
-   **Additional application settings › HTTP**, turn on **Disable Chunked
-   Encoding**: sharp-search rejects requests that have no `Content-Length`.
-   Add no private network (CIDR) routes and no other hostnames; anything that
-   matches no route gets a 404.
-4. **Access check in cloudflared (recommended).** cloudflared can also refuse
-   any request without a valid Access token, as a second lock in case the Access
-   app is deleted or loosened. Cloudflare's docs list this setting (`access`:
-   `required`, `teamName`, `audTag`) but the dashboard's route settings only
-   show HTTP, TLS and Connection, so set it with the API. Use an API token with
-   only **Cloudflare Tunnel: Edit**, and delete the token afterwards. The PUT
-   replaces the whole tunnel configuration, so the commands read it first:
+3. **One published route.** **Networks › Tunnels** › your tunnel › **Routes**
+   tab › **Add route › Published application**:
+   - Subdomain `search`, domain `joaomariok.link`, path empty.
+   - Service type **HTTP**, URL `sharp-search:8080` (the container name, not
+     `localhost`).
+   - **Additional application settings › HTTP**: turn on **Disable Chunked
+     Encoding** (sharp-search rejects requests without `Content-Length`). Leave
+     the HTTP Host Header empty and TLS and Connection at their defaults.
+
+   Saving creates a proxied `search` DNS record pointing to
+   `<tunnel-id>.cfargotunnel.com`; if a `search` record already exists, delete
+   it first. Add no other hostnames and no private network (CIDR) routes;
+   anything that matches no route gets a 404. `docker compose logs cloudflared`
+   then shows "Updated to new configuration".
+4. **Optional: an Access check in cloudflared too.** Not done on this server.
+   cloudflared can refuse any request without a valid Access token, a second
+   lock in case the Access app is ever deleted or loosened. Without it, the
+   Access app is the only lock, so run step 5 again after every change to it.
+   Cloudflare's docs list the setting (`access`: `required`, `teamName`,
+   `audTag`), but the dashboard's route settings only show HTTP, TLS and
+   Connection, so it is set with the API. You need:
+
+   | Value | Where |
+   |---|---|
+   | Account ID | dash.cloudflare.com › the `joaomariok.link` zone › Overview, right column |
+   | Tunnel ID | **Networks › Tunnels**, the tunnel's ID (a UUID) |
+   | Team name | Zero Trust › **Settings**: the `<team>` in `<team>.cloudflareaccess.com` |
+   | AUD tag | **Access › Applications** › the app › Application Audience (AUD) Tag |
+
+   Create an API token in **My Profile › API Tokens › Create Custom Token** with
+   only Account › **Cloudflare Tunnel › Edit**, your account only, and an end
+   date of today. On the server (`sudo apt install jq` if needed):
 
    ```bash
    read -rs CF_API_TOKEN && export CF_API_TOKEN   # paste the API token; it stays out of history
-   ACCOUNT=<account id>; TUNNEL=<tunnel id>; TEAM=<team name>; AUD=<AUD tag>
+   ACCOUNT=<account id>; TUNNEL=<tunnel id>; TEAM=<team>; AUD=<aud tag>
    API=https://api.cloudflare.com/client/v4/accounts/$ACCOUNT/cfd_tunnel/$TUNNEL/configurations
+   # Current configuration: your route plus a final http_status:404 rule.
    curl -s -H "Authorization: Bearer $CF_API_TOKEN" "$API" | jq '.result.config' > tunnel.json
    jq --arg team "$TEAM" --arg aud "$AUD" \
      '(.ingress[] | select(.hostname == "search.joaomariok.link") | .originRequest.access) = {required: true, teamName: $team, audTag: [$aud]} | {config: .}' \
      tunnel.json > put.json
+   # Must print the access object. Nothing printed = the hostname didn't match: stop.
+   jq '.config.ingress[] | select(.hostname == "search.joaomariok.link") | .originRequest' put.json
+   # The PUT replaces the whole configuration. Expect: true
    curl -s -X PUT -H "Authorization: Bearer $CF_API_TOKEN" -H 'content-type: application/json' --data @put.json "$API" | jq .success
    rm tunnel.json put.json; unset CF_API_TOKEN
    ```
 
-   Not checked: whether a later edit of the route in the dashboard keeps this
-   setting. After any dashboard edit, run the first `curl` again and look for
-   `access` in the output.
-5. **Check that it is locked.** From a device that is not signed in:
+   Then delete the API token. Not checked: whether a later edit of the route in
+   the dashboard keeps this setting.
+5. **Check that it is locked**, from a device that is not signed in:
 
    ```bash
    curl -i -X POST https://search.joaomariok.link/mcp
+   curl -s https://search.joaomariok.link/.well-known/oauth-authorization-server
    ```
 
-   It must answer **401** from Access. If it prints a JSON-RPC reply instead,
-   anyone can use it: run `docker compose stop cloudflared` and fix step 1.
-6. **claude.ai.** **Customize › Connectors › Add custom connector**, URL
-   `https://search.joaomariok.link/mcp`, and sign in with Google. Set both
-   `search` and `fetch` to **Needs approval**: a web page can tell Claude to
-   put private data into a search query or a URL, and approving each call is
-   what stops it.
+   The first must answer `401 Unauthorized` from Cloudflare, with
+   `Www-Authenticate: Bearer realm="OAuth", error="invalid_token", ...` (a 401,
+   not a redirect, is how Managed OAuth answers non-browser clients). The second
+   prints JSON whose `issuer` is `https://<team>.cloudflareaccess.com` and which
+   has a `registration_endpoint`, so claude.ai can register itself. A 401 only
+   proves the lock: Access answers before the tunnel is used; step 6 tests the
+   rest. If your own DNS doesn't find the name yet, see Possible errors, or add
+   `--resolve search.joaomariok.link:443:<an IP from nslookup search.joaomariok.link 1.1.1.1>`.
 
-**Kill switch:** `docker compose stop cloudflared`. The next
-`docker compose up -d` starts it again; to turn it off for good, delete the
-route or the tunnel in the dashboard. If the tunnel token leaks, refresh it in
-the tunnel's settings, update `.env` and run `docker compose up -d cloudflared`.
+   | Instead you see | Meaning | Do |
+   |---|---|---|
+   | `200` with JSON-RPC, or `405` with `allow: POST` | sharp-search answered: **open to anyone** | `docker compose stop cloudflared` now, then fix the Access app's domain and policy |
+   | `302` redirect | Managed OAuth is off | Turn it on (step 1) |
+   | Error 1033 | cloudflared isn't connected | `docker compose logs cloudflared`, check `TUNNEL_TOKEN` |
+   | `502` | cloudflared can't reach sharp-search | See `dns_error` or 502 in Possible errors |
+6. **claude.ai.** **Customize › Connectors › Add custom connector**: name
+   `sharp-search`, URL `https://search.joaomariok.link/mcp`, OAuth client ID
+   and secret empty (Access registers claude.ai itself). **Connect**, choose
+   Google on the Access page and sign in. If sign-in fails with a redirect
+   error, add the redirect URI shown in that page's address to the Access app's
+   allowed list. Then:
+   - Set `search` and `fetch` to **Needs approval**: a web page can tell
+     Claude to put private data into a search query or a URL, and approving
+     each call is what stops it.
+   - Test in a new chat with the connector on: "Use sharp-search to search for
+     the Debian 13 release date". Approve; it returns results.
+   - Sign-ins and refusals show in Zero Trust › **Logs › Access** (sharp-search
+     logs no requests). claude.ai renews its token every 15 minutes and Access
+     checks the policy each time.
+
+   Claude Code also loads claude.ai connectors, so it would show sharp-search
+   twice (`sharp-search` from the tailnet and `claude.ai sharp-search MCP`).
+   To hide the claude.ai copy in every project, add to `~/.claude/settings.json`:
+
+   ```json
+   "deniedMcpServers": [{ "serverName": "claude.ai sharp-search MCP" }]
+   ```
+
+   or toggle it off in `/mcp` (this project only).
+
+**Kill switch:** `docker compose stop cloudflared`; the address then shows
+Error 1033 to everyone. The next `docker compose up -d` starts it again; to
+turn it off for good, delete the route or the tunnel in **Networks › Tunnels**
+and remove the connector in claude.ai. To sign claude.ai out, revoke the Access
+app's existing tokens. If the tunnel token leaks, refresh it in the tunnel's
+settings, update `.env` and run `docker compose up -d cloudflared`. Raise
+`CLOUDFLARED_TAG` every few months: Cloudflare supports cloudflared releases
+for about a year.
 
 ### 9. Backups
 
@@ -409,6 +468,8 @@ python3 -m venv .venv && .venv/bin/pip install -r tests/requirements.txt
 | sharp-search answers 400 through `search.joaomariok.link` | **Disable Chunked Encoding** is off on the route (step 3 of the claude.ai section): sharp-search needs `Content-Length`. |
 | `dns_error` or 502 from the tunnel | cloudflared can't reach sharp-search: both must be on the `tunnel` network (`docker network inspect homeserver-ai_tunnel`), and the route must say `sharp-search:8080`. |
 | claude.ai can't sign in to the connector | Check the Access app: your email in the policy, Managed OAuth on, and claude.ai's redirect URI in the allowed list. |
+| `search.joaomariok.link` doesn't resolve right after you add the route | Your DNS still remembers that the name didn't exist. Refresh Pi-hole (`pihole reloaddns`; v5: `pihole restartdns reload`), then `ipconfig /flushdns` on Windows, or wait about 30 minutes. claude.ai is not affected. |
+| sharp-search shows up twice in Claude Code | One is the claude.ai connector. Deny `claude.ai sharp-search MCP` in `~/.claude/settings.json` (claude.ai section, step 6) or toggle it off in `/mcp`. |
 | `required variable TUNNEL_TOKEN is missing` | Add the tunnel token to `.env` (claude.ai section, step 2). |
 | sharp-search tools never run in Open WebUI | Set the model's **Function Calling** to **Native**, and turn the tools on in the chat. |
 | `backup.sh`: `unable to open database` | Run it with `sudo`. |
