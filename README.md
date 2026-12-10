@@ -168,9 +168,9 @@ above) and `fetch` (reads a web page as Markdown, including many pages behind
 bot checks). `fetch` only connects to public IP addresses, so it can't reach
 the other containers or your LAN.
 
-**Open WebUI.** In **Admin Settings › Integrations › External Tool Servers**,
-choose **Add Connection**: type **MCP**, URL `http://sharp-search:8080/mcp`,
-no authentication. Then, per model (**Admin Panel › Settings › Models**, or
+**Open WebUI.** In **Admin Settings › Integrations › Connectors** (called
+External Tool Servers before Open WebUI 0.14), add a connection: type **MCP**,
+URL `http://sharp-search:8080/mcp`, no authentication. Then, per model (**Admin Panel › Settings › Models**, or
 the chat's **Controls**), set **Function Calling** to **Native**, and turn the
 tools on in a chat.
 

@@ -19,7 +19,7 @@ name: homeserver-ai
 
 services:
   open-webui:
-    image: ghcr.io/open-webui/open-webui:${OPEN_WEBUI_TAG:-v0.13.5}
+    image: ghcr.io/open-webui/open-webui:${OPEN_WEBUI_TAG:-v0.14.0}
     container_name: open-webui
     restart: unless-stopped
     # Only this machine can connect; `tailscale serve` publishes it as HTTPS
@@ -73,7 +73,7 @@ services:
       ENABLE_WEB_SEARCH: "true"
       WEB_SEARCH_ENGINE: searxng
       SEARXNG_QUERY_URL: http://searxng:8080/search
-    # sharp-search's tools are added in Admin Settings > Integrations > External Tool Servers
+    # sharp-search's tools are added in Admin Settings > Integrations > Connectors
     # (URL http://sharp-search:8080/mcp); see README.md.
     depends_on:
       - seedream
